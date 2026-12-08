@@ -122,6 +122,8 @@ export class CoinMarketCapPriceFetcherService {
     try {
       const requestUrl = new URL(`${this.baseUrl}/cryptocurrency/quotes/latest`);
       requestUrl.searchParams.set('id', ids.join(','));
+      // One delisted ID must not fail the whole batch.
+      requestUrl.searchParams.set('skip_invalid', 'true');
 
       response = await fetch(requestUrl.toString(), {
         headers: {

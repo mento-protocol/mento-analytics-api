@@ -63,6 +63,17 @@ describe('AssetPriceService', () => {
     expect(await service.getUsdPrice('BTC')).toBe(46700);
   });
 
+  it('skips DeFiLlama for a while after a failed request instead of retrying for every symbol', async () => {
+    const llama = { getPrices: vi.fn().mockRejectedValue(new Error('DeFiLlama down')) };
+    const cmc = cmcWith({ 1: 46700, 1027: 1417 });
+    const service = new AssetPriceService(llama as any, cmc as any);
+
+    expect(await service.getUsdPrice('BTC')).toBe(46700);
+    expect(await service.getUsdPrice('ETH')).toBe(1417);
+
+    expect(llama.getPrices).toHaveBeenCalledOnce();
+  });
+
   it('fails when DeFiLlama has no price and the CoinMarketCap fallback is disabled', async () => {
     const llama = llamaWith({});
     const cmc = cmcWith({ 5567: 0.0491 }, false);
@@ -77,5 +88,6 @@ describe('AssetPriceService', () => {
 
     await expect(service.getUsdPrice('CELO')).rejects.toThrow('No price for CELO');
     await expect(service.getUsdPrice('NOPE')).rejects.toThrow('No price source configured for NOPE');
+    await expect(service.getUsdPrice('constructor')).rejects.toThrow('No price source configured for constructor');
   });
 });

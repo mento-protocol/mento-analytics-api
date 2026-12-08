@@ -7,6 +7,9 @@ import { DefiLlamaPriceFetcherService } from './defillama-price-fetcher.service'
 const ALL_SOURCES = Object.entries(PRICE_SOURCES) as [string, PriceSource][];
 const ALL_DEFILLAMA_IDS = ALL_SOURCES.map(([, source]) => source.defiLlamaId.toLowerCase());
 
+/** After a failed DeFiLlama request, go straight to the fallback for this long instead of retrying again. */
+const DEFILLAMA_FAILURE_BACKOFF_MS = 5 * 60 * 1000;
+
 /**
  * Market USD prices for reserve assets, keyed by asset symbol (or an asset's `rateSymbol`).
  *
@@ -18,23 +21,21 @@ const ALL_DEFILLAMA_IDS = ALL_SOURCES.map(([, source]) => source.defiLlamaId.toL
 @Injectable()
 export class AssetPriceService {
   private readonly logger = new Logger(AssetPriceService.name);
+  private defiLlamaFailedAt: number | null = null;
 
   constructor(
     private readonly defiLlamaPriceFetcher: DefiLlamaPriceFetcherService,
     private readonly coinMarketCapPriceFetcher: CoinMarketCapPriceFetcherService,
   ) {}
 
-  /** Whether `symbol` can be priced by this service. */
-  hasPriceSource(symbol: string): boolean {
-    return symbol in PRICE_SOURCES;
-  }
-
   /**
    * Get the USD price of one unit of `symbol`.
    * @throws if no source is configured for the symbol or no source returns a price.
    */
   async getUsdPrice(symbol: string): Promise<number> {
-    const source = PRICE_SOURCES[symbol as keyof typeof PRICE_SOURCES];
+    const source = Object.prototype.hasOwnProperty.call(PRICE_SOURCES, symbol)
+      ? PRICE_SOURCES[symbol as keyof typeof PRICE_SOURCES]
+      : undefined;
     if (!source) {
       throw new NonRetryableError(`No price source configured for ${symbol}`);
     }
@@ -65,9 +66,17 @@ export class AssetPriceService {
   }
 
   private async getDefiLlamaPrices(): Promise<Map<string, number>> {
+    // A failed request already spent its retries (minutes of backoff). Skip DeFiLlama for a while so
+    // callers that price symbols one by one reach the fallback without repeating that wait.
+    if (this.defiLlamaFailedAt !== null && Date.now() - this.defiLlamaFailedAt < DEFILLAMA_FAILURE_BACKOFF_MS) {
+      return new Map();
+    }
     try {
-      return await this.defiLlamaPriceFetcher.getPrices(ALL_DEFILLAMA_IDS);
+      const prices = await this.defiLlamaPriceFetcher.getPrices(ALL_DEFILLAMA_IDS);
+      this.defiLlamaFailedAt = null;
+      return prices;
     } catch (error) {
+      this.defiLlamaFailedAt = Date.now();
       this.logger.warn(`DeFiLlama price request failed: ${error instanceof Error ? error.message : String(error)}`);
       return new Map();
     }

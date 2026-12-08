@@ -45,7 +45,7 @@ describe('CoinMarketCapPriceFetcherService', () => {
     expect(service.isConfigured()).toBe(true);
     expect(fetchMock).toHaveBeenCalledOnce();
     const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe('https://pro-api.coinmarketcap.com/v1/cryptocurrency/quotes/latest?id=1%2C5567');
+    expect(url).toBe('https://pro-api.coinmarketcap.com/v1/cryptocurrency/quotes/latest?id=1%2C5567&skip_invalid=true');
     expect(init.headers['X-CMC_PRO_API_KEY']).toBe('test-key');
     expect(prices).toEqual(
       new Map([

@@ -158,7 +158,7 @@ export class WalletBalanceReader {
 
     // Native (address-less) assets, e.g. ETH on Ethereum. balanceOf/multicall cannot
     // read native balances, so fetch per address via getBalance. These flow into
-    // collateral and are priced by symbol (CMC) in getTokenPrice — matching v1, which
+    // collateral and are priced by symbol (PRICE_SOURCES) in getTokenPrice — matching v1, which
     // counted native ETH that v2 previously dropped.
     const nativeAssets = Object.values(chainAssets).filter((a) => !a.address);
     for (const na of nativeAssets) {
