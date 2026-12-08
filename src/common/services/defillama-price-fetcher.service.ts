@@ -6,15 +6,21 @@ interface DefiLlamaResponse {
   coins: Record<
     string,
     {
-      decimals: number;
+      decimals?: number;
       price: number;
       symbol: string;
       timestamp: number;
-      confidence: number;
+      confidence?: number;
     }
   >;
 }
 
+/**
+ * Fetches USD prices from DeFiLlama's free, keyless coins API.
+ *
+ * Price IDs are either `chain:address` (e.g. "ethereum:0xa3931d71877c0e7a3148cb7eb4463524fec27fbd")
+ * or `coingecko:<id>` (e.g. "coingecko:ethereum"). Several IDs are fetched in one request.
+ */
 @Injectable()
 export class DefiLlamaPriceFetcherService {
   private readonly logger = new Logger(DefiLlamaPriceFetcherService.name);
@@ -22,65 +28,77 @@ export class DefiLlamaPriceFetcherService {
 
   private readonly priceCache: Map<string, { price: number; timestamp: number }> = new Map();
   private readonly CACHE_DURATION = 60 * 60 * 1000; // 1 hour
-  private readonly pendingRequests: Map<string, Promise<number>> = new Map();
+  private readonly pendingRequests: Map<string, Promise<Map<string, number>>> = new Map();
 
   /**
-   * Get price from DeFiLlama by token ID
-   * @param defiLlamaId - Token ID in format "chain:address" (e.g., "ethereum:0xa3931d71877c0e7a3148cb7eb4463524fec27fbd")
+   * Get the USD price for a single DeFiLlama price ID.
+   * @throws if DeFiLlama returns no price for the ID.
    */
   async getPrice(defiLlamaId: string): Promise<number> {
     const normalizedId = defiLlamaId.toLowerCase();
-
-    const cached = this.priceCache.get(normalizedId);
-    if (cached && Date.now() - cached.timestamp < this.CACHE_DURATION) {
-      return cached.price;
+    const prices = await this.getPrices([normalizedId]);
+    const price = prices.get(normalizedId);
+    if (price === undefined) {
+      throw new Error(`Price not found for DeFiLlama ID: ${normalizedId}`);
     }
-
-    const pending = this.pendingRequests.get(normalizedId);
-    if (pending) {
-      return pending;
-    }
-
-    const pricePromise = this.fetchPriceWithRetry(normalizedId);
-    this.pendingRequests.set(normalizedId, pricePromise);
-
-    try {
-      const price = await pricePromise;
-      this.pendingRequests.delete(normalizedId);
-      return price;
-    } catch (error) {
-      this.pendingRequests.delete(normalizedId);
-      throw error;
-    }
+    return price;
   }
 
-  private async fetchPriceWithRetry(defiLlamaId: string): Promise<number> {
-    return withRetry(
-      async () => {
-        const price = await this.fetchPrice(defiLlamaId);
-        return price;
-      },
-      `Failed to fetch price for ${defiLlamaId} from DeFiLlama`,
-      {
-        maxRetries: 5,
-        baseDelay: 5000,
-      },
-    );
+  /**
+   * Get USD prices for several DeFiLlama price IDs. Cached IDs are served from memory; the rest
+   * are fetched in a single request. IDs DeFiLlama does not know are absent from the result.
+   * @returns Map of lowercased price ID to USD price.
+   */
+  async getPrices(defiLlamaIds: string[]): Promise<Map<string, number>> {
+    const ids = [...new Set(defiLlamaIds.map((id) => id.toLowerCase()))];
+    const result = new Map<string, number>();
+    const missing: string[] = [];
+
+    for (const id of ids) {
+      const cached = this.priceCache.get(id);
+      if (cached && Date.now() - cached.timestamp < this.CACHE_DURATION) {
+        result.set(id, cached.price);
+      } else {
+        missing.push(id);
+      }
+    }
+
+    if (missing.length > 0) {
+      const fetched = await this.fetchDeduplicated(missing.sort());
+      for (const id of missing) {
+        const price = fetched.get(id);
+        if (price !== undefined) result.set(id, price);
+      }
+    }
+
+    return result;
   }
 
-  private async fetchPrice(defiLlamaId: string): Promise<number> {
+  private async fetchDeduplicated(ids: string[]): Promise<Map<string, number>> {
+    const key = ids.join(',');
+    const pending = this.pendingRequests.get(key);
+    if (pending) return pending;
+
+    const request = withRetry(() => this.fetchPrices(ids), `Failed to fetch prices for ${key} from DeFiLlama`, {
+      maxRetries: 5,
+      baseDelay: 5000,
+    }).finally(() => this.pendingRequests.delete(key));
+    this.pendingRequests.set(key, request);
+    return request;
+  }
+
+  private async fetchPrices(ids: string[]): Promise<Map<string, number>> {
     let response: Response;
+    const requestUrl = `${this.baseUrl}/prices/current/${ids.join(',')}`;
 
     try {
-      const requestUrl = `${this.baseUrl}/prices/current/${defiLlamaId}`;
-
       response = await fetch(requestUrl, {
         headers: {
           Accept: 'application/json',
         },
       });
     } catch (error) {
-      const description = `Failed to fetch price for ${defiLlamaId} from DeFiLlama API`;
+      const description = `Failed to fetch prices for ${ids.join(',')} from DeFiLlama API`;
       this.logger.error(error, description);
       Sentry.captureException(error, {
         level: 'error',
@@ -96,22 +114,18 @@ export class DefiLlamaPriceFetcherService {
     }
 
     const data = (await response.json()) as DefiLlamaResponse;
-    const tokenData = data.coins[defiLlamaId];
+    const prices = new Map<string, number>();
+    const now = Date.now();
 
-    if (!tokenData) {
-      throw new Error(`Price not found for DeFiLlama ID: ${defiLlamaId}`);
+    for (const [id, coin] of Object.entries(data.coins ?? {})) {
+      const price = coin?.price;
+      if (typeof price !== 'number' || !Number.isFinite(price) || price <= 0) continue;
+      const normalizedId = id.toLowerCase();
+      prices.set(normalizedId, price);
+      this.priceCache.set(normalizedId, { price, timestamp: now });
+      this.logger.debug(`Fetched price for ${normalizedId}: $${price}`);
     }
 
-    const price = tokenData.price;
-
-    // Update cache
-    this.priceCache.set(defiLlamaId, {
-      price,
-      timestamp: Date.now(),
-    });
-
-    this.logger.debug(`Fetched price for ${defiLlamaId}: $${price}`);
-
-    return price;
+    return prices;
   }
 }
