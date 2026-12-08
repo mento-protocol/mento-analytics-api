@@ -28,7 +28,7 @@ function prices() {
 describe('sfrxUSD share valuation', () => {
   it.each([Chain.CELO, Chain.ETHEREUM])('v1 prices %s shares using the Ethereum price ID', async (chain) => {
     const { assetPrices, llama } = prices();
-    const service = new ReserveValueService(assetPrices as any, llama as any);
+    const service = new ReserveValueService(assetPrices as any, llama as any, {} as any);
     const config = ASSETS_CONFIGS[chain].sfrxUSD!;
     expect(await service.calculateUsdValue(config, '2000000000000000000', chain)).toBeCloseTo(2 * PRICE);
     expect(await service.calculateUsdValue(config, '0', chain)).toBe(0);
@@ -38,7 +38,7 @@ describe('sfrxUSD share valuation', () => {
 
   it('keeps the chain/address price ID default for assets without an override', async () => {
     const llama = { getPrice: vi.fn().mockResolvedValue(1.1) };
-    const service = new ReserveValueService({} as any, llama as any);
+    const service = new ReserveValueService({} as any, llama as any, {} as any);
     const config = ASSETS_CONFIGS[Chain.ETHEREUM].sUSDS!;
     expect(await service.calculateUsdValue(config, '1000000000000000000', Chain.ETHEREUM)).toBe(1.1);
     expect(llama.getPrice).toHaveBeenCalledWith(`ethereum:${config.address}`);
@@ -57,7 +57,7 @@ describe('sfrxUSD share valuation', () => {
         throw new Error('Celo OFT does not implement vault methods');
       });
       const client = { executeRateLimited: async (_chain: Chain, fn: any) => fn({ readContract }) };
-      const service = new ReserveBalanceService(new ReserveValueService(assetPrices as any, llama as any), [
+      const service = new ReserveBalanceService(new ReserveValueService(assetPrices as any, llama as any, {} as any), [
         new CeloBalanceFetcher(client as any, {} as any, {} as any),
         new EthereumBalanceFetcher(client as any),
       ]);
