@@ -4,6 +4,7 @@ import { MentoService } from './services/mento.service';
 import { ExchangeRatesService } from './services/exchange-rates.service';
 import { CoinMarketCapPriceFetcherService } from './services/coinmarketcap-price-fetcher.service';
 import { DefiLlamaPriceFetcherService } from './services/defillama-price-fetcher.service';
+import { AssetPriceService } from './services/asset-price.service';
 import { ChainClientService } from './services/chain-client.service';
 import { CacheService } from './services/cache.service';
 import { AAVESupplyCalculator, UniV3SupplyCalculator } from './services/calculators';
@@ -20,6 +21,7 @@ import { AAVESupplyCalculator, UniV3SupplyCalculator } from './services/calculat
     ExchangeRatesService,
     CoinMarketCapPriceFetcherService,
     DefiLlamaPriceFetcherService,
+    AssetPriceService,
     ChainClientService,
     CacheService,
     AAVESupplyCalculator,
@@ -30,6 +32,7 @@ import { AAVESupplyCalculator, UniV3SupplyCalculator } from './services/calculat
     ExchangeRatesService,
     CoinMarketCapPriceFetcherService,
     DefiLlamaPriceFetcherService,
+    AssetPriceService,
     ChainClientService,
     CacheService,
     AAVESupplyCalculator,

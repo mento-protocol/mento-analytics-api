@@ -102,7 +102,7 @@ Detailed documentation for the API endpoints is available at `/docs` when runnin
   - Celo: Mento SDK beta + Infura
   - Ethereum: Mento SDK beta + Infura
   - Bitcoin: Blockchain.info & Blockstream
-- Price feeds: CoinmarketCap API for real-time asset pricing
+- Price feeds: DeFiLlama coins API (free, no key) for asset pricing, with an optional CoinMarketCap fallback when `COINMARKETCAP_API_KEY` is set
 - Exchange rate data: API Layer exchange rates API
 
 ### Data Update Frequency

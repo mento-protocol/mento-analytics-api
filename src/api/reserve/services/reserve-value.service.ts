@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { AssetConfig, Chain } from 'src/types';
-import { CoinMarketCapPriceFetcherService } from '@common/services/coinmarketcap-price-fetcher.service';
+import { AssetPriceService } from '@common/services/asset-price.service';
 import { DefiLlamaPriceFetcherService } from '@common/services/defillama-price-fetcher.service';
 import BigNumber from 'bignumber.js';
 import * as Sentry from '@sentry/nestjs';
@@ -11,7 +11,7 @@ export class ReserveValueService {
   private readonly logger = new Logger(ReserveValueService.name);
 
   constructor(
-    private readonly coinMarketCapPriceFetcher: CoinMarketCapPriceFetcherService,
+    private readonly assetPriceService: AssetPriceService,
     private readonly defiLlamaPriceFetcher: DefiLlamaPriceFetcherService,
   ) {}
 
@@ -23,7 +23,7 @@ export class ReserveValueService {
         price = await this.defiLlamaPriceFetcher.getPrice(defiLlamaId);
       } else {
         const rateSymbol = assetConfig.rateSymbol ?? assetConfig.symbol;
-        price = await this.coinMarketCapPriceFetcher.getPrice(rateSymbol);
+        price = await this.assetPriceService.getUsdPrice(rateSymbol);
       }
 
       // Check if balance is already formatted (from UniV3Pool)

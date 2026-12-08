@@ -73,6 +73,7 @@ docker rm -f "${CONTAINER_NAME}" 2>/dev/null || true
 
 # Provide minimal env vars so the app can boot.
 # Public endpoints from .env.example and dummy API keys (never used for real calls).
+# COINMARKETCAP_API_KEY is deliberately unset: the app must start without it.
 docker run -d \
 	--name "${CONTAINER_NAME}" \
 	-p "${HOST_PORT}:${CONTAINER_PORT}" \
@@ -83,8 +84,6 @@ docker run -d \
 	-e ETH_RPC_URL=wss://mainnet.gateway.tenderly.co \
 	-e BLOCKCHAIN_INFO_API_URL=https://api.blockchain.info/v3 \
 	-e BLOCKSTREAM_API_URL=https://blockstream.info/api \
-	-e COINMARKETCAP_API_URL=https://pro-api.coinmarketcap.com/v1 \
-	-e COINMARKETCAP_API_KEY=smoke-test-dummy-key \
 	-e EXCHANGE_RATES_API_URL=https://api.exchangeratesapi.io/v1 \
 	-e EXCHANGE_RATES_API_KEY=smoke-test-dummy-key \
 	"${IMAGE_NAME}"

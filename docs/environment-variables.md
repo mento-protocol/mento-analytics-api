@@ -23,7 +23,7 @@ Default values are defined in `.env.example`
 ### API Keys (Sensitive, stored in Secret Manager)
 
 - `EXCHANGE_RATES_API_KEY`: Exchange rates API authentication
-- `COINMARKETCAP_API_KEY`: CoinMarketCap API authentication
+- `COINMARKETCAP_API_KEY` (optional): CoinMarketCap API key. Prices come from DeFiLlama (free, no key); when this key is set, CoinMarketCap is used as a fallback for assets DeFiLlama cannot price (one batched request, fits the free Basic tier). Without it the service starts normally and the fallback is disabled.
 
 ### RPC URLs (Sensitive, stored in Secret Manager)
 

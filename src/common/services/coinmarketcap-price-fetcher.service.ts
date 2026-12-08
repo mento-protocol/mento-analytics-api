@@ -3,14 +3,16 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import * as Sentry from '@sentry/nestjs';
 import { RateLimiter } from 'limiter';
-interface CMCQuote {
+
+interface CMCQuotesResponse {
   data?: Record<
     string,
     {
+      id: number;
       symbol: string;
       quote: {
         USD: {
-          price: number;
+          price: number | null;
           last_updated: string;
         };
       };
@@ -22,93 +24,113 @@ interface CMCQuote {
   };
 }
 
+const DEFAULT_COINMARKETCAP_API_URL = 'https://pro-api.coinmarketcap.com/v1';
+
+/**
+ * Optional CoinMarketCap fallback price source.
+ *
+ * Enabled only when COINMARKETCAP_API_KEY is set; the service starts without it. Prices are
+ * looked up by CMC ID in one batched request (1 credit per call for up to 100 IDs), which fits
+ * the free Basic tier (15k credits/month, 50 requests/minute).
+ */
 @Injectable()
 export class CoinMarketCapPriceFetcherService {
   private readonly logger = new Logger(CoinMarketCapPriceFetcherService.name);
-  private readonly apiKey: string;
+  private readonly apiKey: string | undefined;
   private readonly baseUrl: string;
 
-  private readonly priceCache: Map<string, { price: number; timestamp: number }> = new Map();
+  private readonly priceCache: Map<number, { price: number; timestamp: number }> = new Map();
   private readonly CACHE_DURATION = 60 * 60 * 1000; // 1 hour
-  private readonly pendingRequests: Map<string, Promise<number>> = new Map();
+  private readonly pendingRequests: Map<string, Promise<Map<number, number>>> = new Map();
 
-  // Rate limiter: 30 requests per minute - In line with CMC basic tier :(
+  // Stay well under the Basic tier's 50 requests per minute.
   private readonly rateLimiter = new RateLimiter({
     tokensPerInterval: 30,
     interval: 'minute',
   });
 
   constructor(private readonly configService: ConfigService) {
-    // Use a more robust approach to handle secret injection timing
-    this.apiKey = this.getConfigValue('COINMARKETCAP_API_KEY');
-    this.baseUrl = this.getConfigValue('COINMARKETCAP_API_URL');
+    this.apiKey = this.getOptionalConfig('COINMARKETCAP_API_KEY');
+    this.baseUrl = this.getOptionalConfig('COINMARKETCAP_API_URL') ?? DEFAULT_COINMARKETCAP_API_URL;
+    if (!this.apiKey) {
+      this.logger.log('COINMARKETCAP_API_KEY is not set; CoinMarketCap price fallback is disabled');
+    }
   }
 
-  private getConfigValue(key: string): string {
-    const value = this.configService.get<string>(key);
-    if (!value || value === 'null' || value === 'undefined') {
-      throw new Error(`${key} is not defined in environment variables`);
-    }
+  private getOptionalConfig(key: string): string | undefined {
+    const value = this.configService.get<string>(key)?.trim();
+    if (!value || value === 'null' || value === 'undefined') return undefined;
     return value;
   }
 
-  async getPrice(symbol: string): Promise<number> {
-    const normalizedSymbol = symbol.toUpperCase();
-
-    const cached = this.priceCache.get(normalizedSymbol);
-    if (cached && Date.now() - cached.timestamp < this.CACHE_DURATION) {
-      return cached.price;
-    }
-
-    const pending = this.pendingRequests.get(normalizedSymbol);
-    if (pending) {
-      return pending;
-    }
-
-    const pricePromise = this.fetchPriceWithRetry(normalizedSymbol);
-    this.pendingRequests.set(normalizedSymbol, pricePromise);
-
-    try {
-      const price = await pricePromise;
-      this.pendingRequests.delete(normalizedSymbol);
-      return price;
-    } catch (error) {
-      this.pendingRequests.delete(normalizedSymbol);
-      throw error;
-    }
+  /** Whether an API key is configured, i.e. whether this fallback can be used. */
+  isConfigured(): boolean {
+    return this.apiKey !== undefined;
   }
 
-  private async fetchPriceWithRetry(symbol: string): Promise<number> {
-    return withRetry(
-      async () => {
-        const price = await this.fetchPrice(symbol);
-        return price;
-      },
-      `Failed to fetch price for ${symbol}`,
-      {
-        maxRetries: 5,
-        baseDelay: 10000,
-      },
-    );
+  /**
+   * Get USD prices for CoinMarketCap IDs. Cached IDs are served from memory; the rest are
+   * fetched in one request. IDs without a price are absent from the result.
+   */
+  async getPricesByIds(ids: number[]): Promise<Map<number, number>> {
+    if (!this.apiKey) {
+      throw new NonRetryableError('CoinMarketCap fallback is disabled: COINMARKETCAP_API_KEY is not set');
+    }
+
+    const uniqueIds = [...new Set(ids)];
+    const result = new Map<number, number>();
+    const missing: number[] = [];
+
+    for (const id of uniqueIds) {
+      const cached = this.priceCache.get(id);
+      if (cached && Date.now() - cached.timestamp < this.CACHE_DURATION) {
+        result.set(id, cached.price);
+      } else {
+        missing.push(id);
+      }
+    }
+
+    if (missing.length > 0) {
+      const fetched = await this.fetchDeduplicated(missing.sort((a, b) => a - b));
+      for (const id of missing) {
+        const price = fetched.get(id);
+        if (price !== undefined) result.set(id, price);
+      }
+    }
+
+    return result;
   }
 
-  private async fetchPrice(symbol: string): Promise<number> {
+  private async fetchDeduplicated(ids: number[]): Promise<Map<number, number>> {
+    const key = ids.join(',');
+    const pending = this.pendingRequests.get(key);
+    if (pending) return pending;
+
+    const request = withRetry(() => this.fetchPrices(ids), `Failed to fetch CoinMarketCap prices for IDs ${key}`, {
+      maxRetries: 3,
+      baseDelay: 5000,
+    }).finally(() => this.pendingRequests.delete(key));
+    this.pendingRequests.set(key, request);
+    return request;
+  }
+
+  private async fetchPrices(ids: number[]): Promise<Map<number, number>> {
     await this.rateLimiter.removeTokens(1);
 
     let response: Response;
 
     try {
       const requestUrl = new URL(`${this.baseUrl}/cryptocurrency/quotes/latest`);
-      requestUrl.searchParams.set('symbol', symbol);
+      requestUrl.searchParams.set('id', ids.join(','));
 
       response = await fetch(requestUrl.toString(), {
         headers: {
-          'X-CMC_PRO_API_KEY': this.apiKey,
+          'X-CMC_PRO_API_KEY': this.apiKey!,
           Accept: 'application/json',
         },
       });
     } catch (error) {
-      const description = `Failed to fetch price for ${symbol} from CoinMarketCap API`;
+      const description = `Failed to fetch prices for CoinMarketCap IDs ${ids.join(',')}`;
       this.logger.error(error, description);
       Sentry.captureException(error, {
         level: 'error',
@@ -119,7 +141,7 @@ export class CoinMarketCapPriceFetcherService {
       throw error;
     }
 
-    const data = (await response.json()) as CMCQuote;
+    const data = (await response.json()) as CMCQuotesResponse;
 
     if (data.status.error_code !== 0) {
       const errorMessage = `CoinMarketCap API error: ${data.status.error_message}`;
@@ -128,7 +150,7 @@ export class CoinMarketCapPriceFetcherService {
         error_message: data.status.error_message,
       };
 
-      // CMC 4xx-class errors (400 invalid symbol, 401/403 auth) are permanent — don't retry.
+      // CMC 4xx-class errors (400 invalid ID, 401/403 auth, 402 payment) are permanent — don't retry.
       // 429 (rate limit) and 500+ should retry via the normal path.
       const code = data.status.error_code;
       const permanent = code >= 400 && code < 500 && code !== 429;
@@ -147,21 +169,15 @@ export class CoinMarketCapPriceFetcherService {
       throw new Error(errorMessage);
     }
 
-    const tokenData = Object.values(data.data || {}).find((token) => token.symbol.toUpperCase() === symbol);
-
-    if (!tokenData) {
-      // CMC returned 200 but the symbol simply isn't listed. No amount of retrying changes that.
-      throw new NonRetryableError(`Price not found for symbol: ${symbol}`);
+    const prices = new Map<number, number>();
+    const now = Date.now();
+    for (const id of ids) {
+      const price = data.data?.[String(id)]?.quote?.USD?.price;
+      if (typeof price !== 'number' || !Number.isFinite(price) || price <= 0) continue;
+      prices.set(id, price);
+      this.priceCache.set(id, { price, timestamp: now });
     }
 
-    const price = tokenData.quote.USD.price;
-
-    // Update cache
-    this.priceCache.set(symbol, {
-      price,
-      timestamp: Date.now(),
-    });
-
-    return price;
+    return prices;
   }
 }
