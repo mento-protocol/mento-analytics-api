@@ -123,7 +123,7 @@ describe('CacheWarmerService', () => {
 
   /** Run one warm, as one new block on a watched chain triggers it. */
   const warmOnce = (chain: Chain) =>
-    (warmer as unknown as { warmChainSpecificCache(chain: Chain): Promise<void> }).warmChainSpecificCache(chain);
+    (warmer as unknown as { warmCachesTriggeredBy(chain: Chain): Promise<void> }).warmCachesTriggeredBy(chain);
 
   /** Compute each endpoint's response with an empty cache (the controller's own path). */
   const computeEndpointsWithoutCache = async () => {

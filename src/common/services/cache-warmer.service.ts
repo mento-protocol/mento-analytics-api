@@ -96,24 +96,26 @@ export class CacheWarmerService implements OnModuleInit {
 
     // If the block threshold has been met and the chain is not already being updated, warm the cache
     if (currentBlock - lastBlock >= threshold && !isUpdateInProgress) {
-      this.logger.log(`New ${chain} block ${currentBlock}, triggering chain-specific cache update`);
+      this.logger.log(`New ${chain} block ${currentBlock}, refreshing the v1 caches for all chains`);
       this.lastProcessedBlock.set(chain, currentBlock);
 
-      await this.warmChainSpecificCache(chain);
+      await this.warmCachesTriggeredBy(chain);
     }
   }
 
   /**
-   * Warms the chain-specific cache.
-   * @param chain - The chain to warm the cache for.
+   * Refreshes the v1 reserve caches for all chains, and the stablecoins cache when Celo triggered it.
+   * @param chain - The watched chain whose new block (or the startup warm) triggered the refresh. It labels
+   * the logs, keeps a second refresh for the same chain from starting while one runs, and decides whether
+   * the stablecoins cache is warmed.
    */
-  private async warmChainSpecificCache(chain: Chain) {
+  private async warmCachesTriggeredBy(chain: Chain) {
     if (!this.isCacheWarmingEnabled) return;
 
     this.chainUpdateInProgress.set(chain, true);
 
     try {
-      this.logger.log(`Starting cache warm-up for ${chain}...`);
+      this.logger.log(`Starting cache warm-up (triggered by ${chain})...`);
 
       // Warm all reserve endpoints (all chains, controller response shapes)
       await this.warmReserveEndpoints(chain);
@@ -123,9 +125,9 @@ export class CacheWarmerService implements OnModuleInit {
         await this.warmStablecoinsEndpoints();
       }
 
-      this.logger.log(`Cache warm-up for ${chain} completed successfully`);
+      this.logger.log(`Cache warm-up (triggered by ${chain}) completed`);
     } catch (error) {
-      const errorMessage = `Cache warm-up failed for ${chain}`;
+      const errorMessage = `Cache warm-up failed (triggered by ${chain})`;
       this.logger.error(error, errorMessage);
       Sentry.captureException(error, {
         level: 'error',
@@ -140,10 +142,10 @@ export class CacheWarmerService implements OnModuleInit {
   }
 
   /**
-   * Warms data for all chains.
+   * Startup warm: runs one refresh per watched chain, in parallel.
    */
   private async warmAllCaches() {
-    await Promise.all(Object.keys(BLOCK_THRESHOLDS).map((chain) => this.warmChainSpecificCache(chain as Chain)));
+    await Promise.all(Object.keys(BLOCK_THRESHOLDS).map((chain) => this.warmCachesTriggeredBy(chain as Chain)));
   }
 
   /**

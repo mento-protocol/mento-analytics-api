@@ -107,15 +107,16 @@ Detailed documentation for the API endpoints is available at `/docs` when runnin
 
 ### Data Update Frequency
 
-Data provided by the API will be < 1 hour old. Data is only updated on an hourly schedule.
+The v1 reserve and stablecoins responses are cached in memory on each instance. An entry lives for 1 hour. After it expires, the next request recomputes the response and caches it again. There is no scheduled refresh.
 
 ### Cache Management
 
-The API implements a cache warming strategy to ensure data availability:
+When `CACHE_WARMING_ENABLED=true`, each instance warms the v1 caches:
 
-1. Initial warmup on service start
-2. Scheduled refreshes every hour
-3. Manual invalidation via admin endpoints - To Be Added
+1. At instance start, before the server listens.
+2. Once per watched chain (Celo and Ethereum), on the first new block the instance sees. Each refresh covers the reserve holdings of all chains; a Celo-triggered refresh also warms the stablecoins entry.
+
+`DELETE /api/v1/cache/clear-all` and `DELETE /api/v1/cache/clear/:key` remove entries on the instance that serves the request.
 
 ## Configuration Guide
 
