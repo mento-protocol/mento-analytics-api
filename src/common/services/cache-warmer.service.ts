@@ -5,7 +5,7 @@ import { CACHE_KEYS } from '../constants';
 import { CACHE_CONFIG } from '../config/cache.config';
 import { CacheService } from './cache.service';
 import { ChainClientService } from './chain-client.service';
-import { Chain } from '@types';
+import { AssetBalance, Chain } from '@types';
 import * as Sentry from '@sentry/nestjs';
 import { ConfigService } from '@nestjs/config';
 
@@ -21,6 +21,14 @@ const BLOCK_THRESHOLDS: Partial<Record<Chain, number>> = {
   [Chain.CELO]: CACHE_CONFIG.TTL.WARM / 1, // TTL in blocks - Celo block time is 1 seconds
   [Chain.ETHEREUM]: CACHE_CONFIG.TTL.WARM / 12, // TTL in blocks - Ethereum block time is 12 seconds
 };
+
+/** The v1 reserve keys that share one holdings fetch per warm. */
+const RESERVE_CACHE_KEYS = [
+  CACHE_KEYS.RESERVE_HOLDINGS,
+  CACHE_KEYS.RESERVE_COMPOSITION,
+  CACHE_KEYS.RESERVE_HOLDINGS_GROUPED,
+  CACHE_KEYS.RESERVE_STATS,
+];
 
 /**
  * Warms the cache for reserve and stablecoins endpoints on blockchain updates.
@@ -88,24 +96,26 @@ export class CacheWarmerService implements OnModuleInit {
 
     // If the block threshold has been met and the chain is not already being updated, warm the cache
     if (currentBlock - lastBlock >= threshold && !isUpdateInProgress) {
-      this.logger.log(`New ${chain} block ${currentBlock}, triggering chain-specific cache update`);
+      this.logger.log(`New ${chain} block ${currentBlock}, refreshing the v1 caches for all chains`);
       this.lastProcessedBlock.set(chain, currentBlock);
 
-      await this.warmChainSpecificCache(chain);
+      await this.warmCachesTriggeredBy(chain);
     }
   }
 
   /**
-   * Warms the chain-specific cache.
-   * @param chain - The chain to warm the cache for.
+   * Refreshes the v1 reserve caches for all chains, and the stablecoins cache when Celo triggered it.
+   * @param chain - The watched chain whose new block (or the startup warm) triggered the refresh. It labels
+   * the logs, keeps a second refresh for the same chain from starting while one runs, and decides whether
+   * the stablecoins cache is warmed.
    */
-  private async warmChainSpecificCache(chain: Chain) {
+  private async warmCachesTriggeredBy(chain: Chain) {
     if (!this.isCacheWarmingEnabled) return;
 
     this.chainUpdateInProgress.set(chain, true);
 
     try {
-      this.logger.log(`Starting cache warm-up for ${chain}...`);
+      this.logger.log(`Starting cache warm-up (triggered by ${chain})...`);
 
       // Warm all reserve endpoints (all chains, controller response shapes)
       await this.warmReserveEndpoints(chain);
@@ -115,9 +125,9 @@ export class CacheWarmerService implements OnModuleInit {
         await this.warmStablecoinsEndpoints();
       }
 
-      this.logger.log(`Cache warm-up for ${chain} completed successfully`);
+      this.logger.log(`Cache warm-up (triggered by ${chain}) completed`);
     } catch (error) {
-      const errorMessage = `Cache warm-up failed for ${chain}`;
+      const errorMessage = `Cache warm-up failed (triggered by ${chain})`;
       this.logger.error(error, errorMessage);
       Sentry.captureException(error, {
         level: 'error',
@@ -132,10 +142,10 @@ export class CacheWarmerService implements OnModuleInit {
   }
 
   /**
-   * Warms data for all chains.
+   * Startup warm: runs one refresh per watched chain, in parallel.
    */
   private async warmAllCaches() {
-    await Promise.all(Object.keys(BLOCK_THRESHOLDS).map((chain) => this.warmChainSpecificCache(chain as Chain)));
+    await Promise.all(Object.keys(BLOCK_THRESHOLDS).map((chain) => this.warmCachesTriggeredBy(chain as Chain)));
   }
 
   /**
@@ -144,26 +154,43 @@ export class CacheWarmerService implements OnModuleInit {
    * The block watchers on Celo and Ethereum only decide *when* to refresh. Each refresh
    * writes exactly what the controllers would compute and return, built with the same
    * service methods, so every entry covers every chain in RESERVE_ADDRESS_CONFIGS (including
-   * Monad and Polygon, which have no block watcher here) and has the controller's response shape. The entries are built in
-   * parallel so ReserveService's request deduplication shares one holdings fetch.
+   * Monad and Polygon, which have no block watcher here) and has the controller's response shape.
+   *
+   * The holdings are fetched once per warm. If that fetch fails (for example the request-deduplication
+   * timeout), the failure is logged and reported once, no reserve entry is written (the previous
+   * entries stay), and the stablecoins fetch for the stats entry is not started.
    * @param chain - The chain whose new block triggered the refresh (for logging only).
    */
   private async warmReserveEndpoints(chain: Chain) {
+    let holdings: AssetBalance[];
+    try {
+      holdings = await this.reserveService.getReserveHoldings();
+    } catch (error) {
+      this.logger.error(
+        `Failed to fetch reserve holdings; reserve cache entries not warmed (triggered by ${chain})`,
+        error,
+      );
+      Sentry.captureException(error, { extra: { chain, cacheKeys: RESERVE_CACHE_KEYS } });
+      return;
+    }
+
     await Promise.all([
-      this.warmCacheKey(CACHE_KEYS.RESERVE_HOLDINGS, chain, () => this.reserveService.getReserveHoldingsResponse()),
-      this.warmCacheKey(CACHE_KEYS.RESERVE_COMPOSITION, chain, () => this.reserveService.getReserveComposition()),
-      this.warmCacheKey(CACHE_KEYS.RESERVE_HOLDINGS_GROUPED, chain, () =>
-        this.reserveService.getGroupedReserveHoldings(),
+      this.warmCacheKey(CACHE_KEYS.RESERVE_HOLDINGS, chain, async () =>
+        this.reserveService.toHoldingsResponse(holdings),
       ),
-      this.warmCacheKey(CACHE_KEYS.RESERVE_STATS, chain, () => this.calculateReserveStats()),
+      this.warmCacheKey(CACHE_KEYS.RESERVE_COMPOSITION, chain, async () => this.reserveService.toComposition(holdings)),
+      this.warmCacheKey(CACHE_KEYS.RESERVE_HOLDINGS_GROUPED, chain, async () =>
+        this.reserveService.groupHoldings(holdings),
+      ),
+      this.warmCacheKey(CACHE_KEYS.RESERVE_STATS, chain, () => this.calculateReserveStats(holdings)),
     ]);
   }
 
   /**
-   * Computes one cache entry and stores it. An error that reaches this method (for example the
-   * request-deduplication timeout) leaves the previous entry in place and does not stop the other
-   * keys from being warmed. Fetch errors that ReserveService handles itself still produce an entry,
-   * exactly as the controller's cache-miss path would.
+   * Computes one cache entry and stores it. An error here (for example a failed stablecoins fetch for
+   * the stats entry) leaves the previous entry in place and does not stop the other keys from being
+   * warmed. CacheService.set logs and swallows its own write errors. Fetch errors that ReserveService handles itself still produce an
+   * entry, exactly as the controller's cache-miss path would.
    */
   private async warmCacheKey<T>(key: string, chain: Chain, compute: () => Promise<T>) {
     try {
@@ -175,9 +202,9 @@ export class CacheWarmerService implements OnModuleInit {
   }
 
   // TODO: Move this calculation to a service
-  private async calculateReserveStats() {
-    const [{ total_holdings_usd: total_reserve_value_usd }, { total_supply_usd: total_outstanding_stables_usd }] =
-      await Promise.all([this.reserveService.getGroupedReserveHoldings(), this.stablecoinsService.getStablecoins()]);
+  private async calculateReserveStats(holdings: AssetBalance[]) {
+    const { total_holdings_usd: total_reserve_value_usd } = this.reserveService.groupHoldings(holdings);
+    const { total_supply_usd: total_outstanding_stables_usd } = await this.stablecoinsService.getStablecoins();
 
     return {
       total_reserve_value_usd,
