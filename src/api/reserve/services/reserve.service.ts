@@ -5,7 +5,7 @@ import { AssetBalance, AssetSymbol, GroupedAssetBalance, Chain } from '@types';
 import { RESERVE_ADDRESS_CONFIGS } from '../config/addresses.config';
 import { ASSET_GROUPS } from '../config/assets.config';
 import { ReserveBalanceService } from './reserve-balance.service';
-import { ReserveCompositionResponseDto } from '../dto/reserve.dto';
+import { ReserveCompositionResponseDto, ReserveHoldingsResponseDto } from '../dto/reserve.dto';
 
 @Injectable()
 export class ReserveService {
@@ -117,6 +117,18 @@ export class ReserveService {
         reject(new Error(errorMessage));
       }, timeoutMs);
     });
+  }
+
+  /**
+   * Get the `GET /api/v1/reserve/holdings` response: every reserve holding across all
+   * configured chains plus their total USD value. The controller and the cache warmer
+   * both build the cached entry through this method so they always agree on shape and
+   * chain coverage.
+   */
+  async getReserveHoldingsResponse(): Promise<ReserveHoldingsResponseDto> {
+    const holdings = await this.getReserveHoldings();
+    const total_holdings_usd = holdings.reduce((sum, asset) => sum + asset.usdValue, 0);
+    return { total_holdings_usd, assets: holdings };
   }
 
   /**

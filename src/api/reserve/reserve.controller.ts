@@ -37,9 +37,7 @@ export class ReserveController {
       return cached;
     }
 
-    const holdings = await this.reserveService.getReserveHoldings();
-    const total_holdings_usd = holdings.reduce((sum, asset) => sum + asset.usdValue, 0);
-    const response = { total_holdings_usd, assets: holdings };
+    const response = await this.reserveService.getReserveHoldingsResponse();
 
     await this.cacheService.set(CACHE_KEYS.RESERVE_HOLDINGS, response);
     return response;
