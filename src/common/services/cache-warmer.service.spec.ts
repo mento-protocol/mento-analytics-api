@@ -11,6 +11,7 @@ import { AssetBalance, Chain, ReserveAddressConfig } from '@types';
 import { CacheService } from './cache.service';
 import { CacheWarmerService } from './cache-warmer.service';
 import { ChainClientService } from './chain-client.service';
+import * as Sentry from '@sentry/nestjs';
 
 vi.mock('@sentry/nestjs', () => ({
   captureException: vi.fn(),
@@ -50,6 +51,7 @@ const STABLECOINS = { total_supply_usd: 4_000, stablecoins: [] };
 describe('CacheWarmerService', () => {
   let cache: InMemoryCacheService;
   let reserveService: ReserveService;
+  let balanceService: { fetchBalancesByConfig: ReturnType<typeof vi.fn> };
   let stablecoinsService: { getStablecoins: ReturnType<typeof vi.fn> };
   let warmer: CacheWarmerService;
   let reserveController: ReserveController;
@@ -61,12 +63,14 @@ describe('CacheWarmerService', () => {
 
     cache = new InMemoryCacheService();
 
-    const balanceService = {
+    vi.mocked(Sentry.captureException).mockClear();
+
+    balanceService = {
       fetchBalancesByConfig: vi.fn(async (config: ReserveAddressConfig) => [
         balanceFor(config, RESERVE_ADDRESS_CONFIGS.indexOf(config)),
       ]),
-    } as unknown as ReserveBalanceService;
-    reserveService = new ReserveService(balanceService);
+    };
+    reserveService = new ReserveService(balanceService as unknown as ReserveBalanceService);
 
     stablecoinsService = { getStablecoins: vi.fn().mockResolvedValue(STABLECOINS) };
 
@@ -116,6 +120,10 @@ describe('CacheWarmerService', () => {
       Object.entries(WARMED_KEYS).map(([endpoint, key]) => [endpoint, cache.store.get(key)]),
     ) as Record<keyof typeof WARMED_KEYS, unknown>;
   };
+
+  /** Run one warm, as one new block on a watched chain triggers it. */
+  const warmOnce = (chain: Chain) =>
+    (warmer as unknown as { warmChainSpecificCache(chain: Chain): Promise<void> }).warmChainSpecificCache(chain);
 
   /** Compute each endpoint's response with an empty cache (the controller's own path). */
   const computeEndpointsWithoutCache = async () => {
@@ -168,5 +176,33 @@ describe('CacheWarmerService', () => {
       expect(entry, `warmer did not write the ${endpoint} key`).toBeDefined();
     }
     expect(warmed).toEqual(computed);
+  });
+
+  it('keeps the previous reserve entries and reports once when the holdings fetch fails', async () => {
+    const seeded = {
+      [CACHE_KEYS.RESERVE_HOLDINGS]: { seeded: 'holdings' },
+      [CACHE_KEYS.RESERVE_COMPOSITION]: { seeded: 'composition' },
+      [CACHE_KEYS.RESERVE_HOLDINGS_GROUPED]: { seeded: 'grouped' },
+      [CACHE_KEYS.RESERVE_STATS]: { seeded: 'stats' },
+    };
+    for (const [key, value] of Object.entries(seeded)) cache.store.set(key, value);
+    cache.store.set(CACHE_KEYS.STABLECOINS, { seeded: 'stablecoins' });
+    vi.spyOn(reserveService, 'getReserveHoldings').mockRejectedValue(new Error('Request reserve-holdings timed out'));
+
+    await warmOnce(Chain.CELO);
+
+    for (const [key, value] of Object.entries(seeded)) {
+      expect(cache.store.get(key), `${key} was overwritten`).toEqual(value);
+    }
+    expect(Sentry.captureException).toHaveBeenCalledTimes(1);
+    // Only the stablecoins entry fetched stablecoins: the stats entry did not start its own fetch.
+    expect(stablecoinsService.getStablecoins).toHaveBeenCalledTimes(1);
+    expect(cache.store.get(CACHE_KEYS.STABLECOINS)).toEqual(STABLECOINS);
+  });
+
+  it('fetches the holdings of every reserve address once per warm', async () => {
+    await warmOnce(Chain.ETHEREUM);
+
+    expect(balanceService.fetchBalancesByConfig).toHaveBeenCalledTimes(RESERVE_ADDRESS_CONFIGS.length);
   });
 });

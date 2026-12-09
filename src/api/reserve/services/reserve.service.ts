@@ -87,7 +87,13 @@ export class ReserveService {
    * chain coverage.
    */
   async getReserveHoldingsResponse(): Promise<ReserveHoldingsResponseDto> {
-    const holdings = await this.getReserveHoldings();
+    return this.toHoldingsResponse(await this.getReserveHoldings());
+  }
+
+  /**
+   * Build the `GET /api/v1/reserve/holdings` response from holdings fetched earlier.
+   */
+  toHoldingsResponse(holdings: AssetBalance[]): ReserveHoldingsResponseDto {
     const total_holdings_usd = holdings.reduce((sum, asset) => sum + asset.usdValue, 0);
     return { total_holdings_usd, assets: holdings };
   }
@@ -108,7 +114,14 @@ export class ReserveService {
    * @returns The reserve composition
    */
   async getReserveComposition(): Promise<ReserveCompositionResponseDto> {
-    const { total_holdings_usd, assets } = await this.getGroupedReserveHoldings();
+    return this.toComposition(await this.getReserveHoldings());
+  }
+
+  /**
+   * Build the reserve composition from holdings fetched earlier.
+   */
+  toComposition(holdings: AssetBalance[]): ReserveCompositionResponseDto {
+    const { total_holdings_usd, assets } = this.groupHoldings(holdings);
     const composition = assets.map((asset) => ({
       symbol: asset.symbol,
       percentage: (asset.usdValue / total_holdings_usd) * 100,
@@ -117,7 +130,10 @@ export class ReserveService {
     return { composition };
   }
 
-  private groupHoldings(holdings: AssetBalance[]): {
+  /**
+   * Group holdings fetched earlier by asset group and total their USD value.
+   */
+  groupHoldings(holdings: AssetBalance[]): {
     total_holdings_usd: number;
     assets: GroupedAssetBalance[];
   } {
