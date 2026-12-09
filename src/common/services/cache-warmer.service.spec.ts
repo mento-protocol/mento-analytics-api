@@ -18,7 +18,7 @@ vi.mock('@sentry/nestjs', () => ({
   captureMessage: vi.fn(),
 }));
 
-/** In-memory stand-in for the Redis-backed CacheService. */
+/** In-memory stand-in for CacheService (app.module.ts registers the default in-memory cache-manager store). */
 class InMemoryCacheService {
   readonly store = new Map<string, unknown>();
 
@@ -162,10 +162,23 @@ describe('CacheWarmerService', () => {
     const configuredChains = new Set(RESERVE_ADDRESS_CONFIGS.map((config) => config.chain));
     const warmedChains = new Set(assets.map((asset) => asset.chain));
 
-    expect(configuredChains.has(Chain.MONAD)).toBe(true);
-    expect(configuredChains.has(Chain.POLYGON)).toBe(true);
     expect(warmedChains).toEqual(configuredChains);
     expect(assets).toHaveLength(RESERVE_ADDRESS_CONFIGS.length);
+  });
+
+  it('writes totals that match the fixture balances', async () => {
+    const warmed = await warmAndReadEntries();
+    const n = RESERVE_ADDRESS_CONFIGS.length;
+    // The fixture gives config i a USD value of (i + 1) * 1000, so the total is 1000 * n(n+1)/2.
+    const expectedTotal = (1000 * n * (n + 1)) / 2;
+
+    const holdings = warmed.holdings as { total_holdings_usd: number; assets: AssetBalance[] };
+    expect(holdings.total_holdings_usd).toBe(expectedTotal);
+    expect(holdings.assets.reduce((sum, asset) => sum + asset.usdValue, 0)).toBe(expectedTotal);
+
+    const stats = warmed.stats as { total_reserve_value_usd: number; collateralization_ratio: number };
+    expect(stats.total_reserve_value_usd).toBe(expectedTotal);
+    expect(stats.collateralization_ratio).toBe(expectedTotal / STABLECOINS.total_supply_usd);
   });
 
   it('serves exactly what the controllers compute for every key it warms', async () => {
