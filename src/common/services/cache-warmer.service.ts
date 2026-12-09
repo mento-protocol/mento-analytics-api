@@ -107,8 +107,8 @@ export class CacheWarmerService implements OnModuleInit {
     try {
       this.logger.log(`Starting cache warm-up for ${chain}...`);
 
-      // Warm chain-specific reserve data
-      await this.warmReserveEndpointsForChain(chain);
+      // Warm all reserve endpoints (all chains, controller response shapes)
+      await this.warmReserveEndpoints(chain);
 
       // Only update stablecoins if we're processing Celo
       if (chain === Chain.CELO) {
@@ -139,62 +139,45 @@ export class CacheWarmerService implements OnModuleInit {
   }
 
   /**
-   * Warms the reserve endpoints for a given chain then updates the aggregated data.
-   * @param chain - The chain to warm the reserve endpoints for.
+   * Warms every v1 reserve endpoint cache.
+   *
+   * The block watchers on Celo and Ethereum only decide *when* to refresh. Each refresh
+   * writes exactly what the controllers would compute and return, built with the same
+   * service methods, so every entry covers every chain in RESERVE_ADDRESS_CONFIGS (including
+   * Monad and Polygon, which have no block watcher here) and has the controller's response shape. The entries are built in
+   * parallel so ReserveService's request deduplication shares one holdings fetch.
+   * @param chain - The chain whose new block triggered the refresh (for logging only).
    */
-  private async warmReserveEndpointsForChain(chain: Chain) {
-    try {
-      // Get chain-specific holdings
-      const chainSpecificHoldings = await this.reserveService.getReserveHoldingsByChain(chain);
-
-      // Update chain-specific cache
-      await this.cacheService.set(CACHE_KEYS.RESERVE_HOLDINGS_FOR_CHAIN(chain), chainSpecificHoldings);
-
-      // After updating chain-specific data, update aggregated data
-      await this.updateAggregatedReserveData();
-    } catch (error) {
-      this.logger.error(`Failed to warm reserve endpoints for ${chain}`, error);
-      Sentry.captureException(error);
-    }
+  private async warmReserveEndpoints(chain: Chain) {
+    await Promise.all([
+      this.warmCacheKey(CACHE_KEYS.RESERVE_HOLDINGS, chain, () => this.reserveService.getReserveHoldingsResponse()),
+      this.warmCacheKey(CACHE_KEYS.RESERVE_COMPOSITION, chain, () => this.reserveService.getReserveComposition()),
+      this.warmCacheKey(CACHE_KEYS.RESERVE_HOLDINGS_GROUPED, chain, () =>
+        this.reserveService.getGroupedReserveHoldings(),
+      ),
+      this.warmCacheKey(CACHE_KEYS.RESERVE_STATS, chain, () => this.calculateReserveStats()),
+    ]);
   }
 
-  private async updateAggregatedReserveData() {
+  /**
+   * Computes one cache entry and stores it. An error that reaches this method (for example the
+   * request-deduplication timeout) leaves the previous entry in place and does not stop the other
+   * keys from being warmed. Fetch errors that ReserveService handles itself still produce an entry,
+   * exactly as the controller's cache-miss path would.
+   */
+  private async warmCacheKey<T>(key: string, chain: Chain, compute: () => Promise<T>) {
     try {
-      // Get all cached chain-specific data
-      const allChainData = await Promise.all(
-        Object.keys(BLOCK_THRESHOLDS).map(async (chain) => {
-          const chainData = await this.cacheService.get(CACHE_KEYS.RESERVE_HOLDINGS_FOR_CHAIN(chain as Chain));
-          return chainData || [];
-        }),
-      );
-
-      // Combine all chain data
-      const allHoldings = allChainData.flat();
-
-      // Update the main cache with all holdings
-      await this.cacheService.set(CACHE_KEYS.RESERVE_HOLDINGS, allHoldings);
-
-      // Update the composition cache
-      const composition = await this.reserveService.getReserveComposition();
-      await this.cacheService.set(CACHE_KEYS.RESERVE_COMPOSITION, composition);
-
-      // Update the grouped holdings cache
-      const holdingsGrouped = await this.reserveService.getGroupedReserveHoldings();
-      await this.cacheService.set(CACHE_KEYS.RESERVE_HOLDINGS_GROUPED, holdingsGrouped);
-
-      // Update the stats cache
-      const stats = await this.calculateReserveStats();
-      await this.cacheService.set(CACHE_KEYS.RESERVE_STATS, stats);
+      await this.cacheService.set(key, await compute());
     } catch (error) {
-      this.logger.error('Failed to update aggregated reserve data', error);
-      Sentry.captureException(error);
+      this.logger.error(`Failed to warm ${key} (triggered by ${chain})`, error);
+      Sentry.captureException(error, { extra: { chain, cacheKey: key } });
     }
   }
 
   // TODO: Move this calculation to a service
   private async calculateReserveStats() {
-    const { total_holdings_usd: total_reserve_value_usd } = await this.reserveService.getGroupedReserveHoldings();
-    const { total_supply_usd: total_outstanding_stables_usd } = await this.stablecoinsService.getStablecoins();
+    const [{ total_holdings_usd: total_reserve_value_usd }, { total_supply_usd: total_outstanding_stables_usd }] =
+      await Promise.all([this.reserveService.getGroupedReserveHoldings(), this.stablecoinsService.getStablecoins()]);
 
     return {
       total_reserve_value_usd,

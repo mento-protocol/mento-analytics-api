@@ -1,11 +1,11 @@
 import * as Sentry from '@sentry/nestjs';
 import { Injectable, Logger } from '@nestjs/common';
 
-import { AssetBalance, AssetSymbol, GroupedAssetBalance, Chain } from '@types';
+import { AssetBalance, AssetSymbol, GroupedAssetBalance } from '@types';
 import { RESERVE_ADDRESS_CONFIGS } from '../config/addresses.config';
 import { ASSET_GROUPS } from '../config/assets.config';
 import { ReserveBalanceService } from './reserve-balance.service';
-import { ReserveCompositionResponseDto } from '../dto/reserve.dto';
+import { ReserveCompositionResponseDto, ReserveHoldingsResponseDto } from '../dto/reserve.dto';
 
 @Injectable()
 export class ReserveService {
@@ -13,45 +13,6 @@ export class ReserveService {
   private readonly ongoingRequests = new Map<string, Promise<unknown>>();
 
   constructor(private readonly balanceService: ReserveBalanceService) {}
-
-  /**
-   * Get the reserve holdings for a given chain with request deduplication
-   * @param chain - The chain to get the reserve holdings for.
-   * @returns The reserve holdings for the given chain.
-   */
-  async getReserveHoldingsByChain(chain: Chain): Promise<AssetBalance[]> {
-    return this.deduplicateRequest(`reserve-holdings-${chain}`, () => this.fetchReserveHoldingsByChainInternal(chain));
-  }
-
-  /**
-   * Internal method that performs the actual chain-specific reserve holdings fetch
-   */
-  private async fetchReserveHoldingsByChainInternal(chain: Chain): Promise<AssetBalance[]> {
-    try {
-      const configsForChain = RESERVE_ADDRESS_CONFIGS.filter((config) => config.chain === chain);
-
-      this.logger.debug(`Fetching reserve holdings for chain ${chain} (${configsForChain.length} addresses)`);
-
-      const balances = await Promise.all(
-        configsForChain.map((config) => this.balanceService.fetchBalancesByConfig(config)),
-      );
-
-      const flatBalances = balances.flat();
-      this.logger.debug(`Completed reserve holdings fetch for chain ${chain} - ${flatBalances.length} balances`);
-
-      return flatBalances;
-    } catch (error) {
-      this.logger.error(`Failed to fetch reserve holdings for chain ${chain}:`, error);
-      Sentry.captureException(error, {
-        level: 'error',
-        extra: {
-          chain,
-          description: `Failed to fetch reserve holdings for chain ${chain}`,
-        },
-      });
-      return [];
-    }
-  }
 
   /**
    * Get the balances of all reserve holdings with request deduplication
@@ -117,6 +78,18 @@ export class ReserveService {
         reject(new Error(errorMessage));
       }, timeoutMs);
     });
+  }
+
+  /**
+   * Get the `GET /api/v1/reserve/holdings` response: every reserve holding across all
+   * configured chains plus their total USD value. The controller and the cache warmer
+   * both build the cached entry through this method so they always agree on shape and
+   * chain coverage.
+   */
+  async getReserveHoldingsResponse(): Promise<ReserveHoldingsResponseDto> {
+    const holdings = await this.getReserveHoldings();
+    const total_holdings_usd = holdings.reduce((sum, asset) => sum + asset.usdValue, 0);
+    return { total_holdings_usd, assets: holdings };
   }
 
   /**
