@@ -187,9 +187,9 @@ export class CacheWarmerService implements OnModuleInit {
   }
 
   /**
-   * Computes one cache entry and stores it. An error here (for example a failed cache write or a
-   * failed stablecoins fetch for the stats entry) leaves the previous entry in place and does not stop
-   * the other keys from being warmed. Fetch errors that ReserveService handles itself still produce an
+   * Computes one cache entry and stores it. An error here (for example a failed stablecoins fetch for
+   * the stats entry) leaves the previous entry in place and does not stop the other keys from being
+   * warmed. CacheService.set logs and swallows its own write errors. Fetch errors that ReserveService handles itself still produce an
    * entry, exactly as the controller's cache-miss path would.
    */
   private async warmCacheKey<T>(key: string, chain: Chain, compute: () => Promise<T>) {

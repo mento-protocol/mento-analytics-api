@@ -114,7 +114,7 @@ The v1 reserve and stablecoins responses are cached in memory on each instance. 
 When `CACHE_WARMING_ENABLED=true`, each instance warms the v1 caches:
 
 1. At instance start, before the server listens.
-2. Once per watched chain (Celo and Ethereum), on the first new block the instance sees. Each refresh covers the reserve holdings of all chains; a Celo-triggered refresh also warms the stablecoins entry.
+2. Once per watched chain (Celo and Ethereum), on the first new block the instance sees. The block threshold for the next block-triggered refresh is about 135 days, so in practice an instance does not refresh again. Each refresh covers the reserve holdings of all chains; a Celo-triggered refresh also warms the stablecoins entry.
 
 `DELETE /api/v1/cache/clear-all` and `DELETE /api/v1/cache/clear/:key` remove entries on the instance that serves the request.
 
