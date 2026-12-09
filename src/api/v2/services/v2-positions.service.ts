@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ExchangeRatesService } from '@common/services/exchange-rates.service';
-import { CoinMarketCapPriceFetcherService } from '@common/services/coinmarketcap-price-fetcher.service';
+import { AssetPriceService } from '@common/services/asset-price.service';
 import { DefiLlamaPriceFetcherService } from '@common/services/defillama-price-fetcher.service';
 import { ASSETS_CONFIGS } from '@api/reserve/config/assets.config';
 import { WalletBalanceReader, WalletBalancePosition } from './positions/wallet-balance.reader';
@@ -103,7 +103,7 @@ export class V2PositionsService {
     private readonly univ3Reader: UniV3Reader,
     private readonly fpmmPositionsService: FpmmPositionsService,
     private readonly exchangeRatesService: ExchangeRatesService,
-    private readonly cmcPriceFetcher: CoinMarketCapPriceFetcherService,
+    private readonly assetPriceService: AssetPriceService,
     private readonly defiLlamaPriceFetcher: DefiLlamaPriceFetcherService,
     private readonly primitiveCacheService: PrimitiveCacheService,
   ) {}
@@ -280,12 +280,12 @@ export class V2PositionsService {
 
   /**
    * Collect all unique symbols from every position type and fetch their prices.
-   * One CMC/DeFiLlama call per symbol — shared by enrichment and both derivations.
+   * Prices are fetched once (batched, cached) and shared by enrichment and both derivations.
    */
   private async buildPriceMap(positions: AllPositions, warnings: DataWarning[] = []): Promise<Map<string, number>> {
     // Only price symbols that contribute a non-zero amount somewhere — a zero
     // balance multiplied by any price is still zero, and fetching prices for
-    // dust or decommissioned tokens is wasted CMC/DeFiLlama calls.
+    // dust or decommissioned tokens is wasted work.
     const symbols = new Set<string>();
     const addIfNonZero = (symbol: string, amount: number | string) => {
       if (Number(amount) > 0) symbols.add(symbol);
@@ -363,7 +363,7 @@ export class V2PositionsService {
     // True 1:1 USD-pegged stablecoins (NOT yield-bearing vault tokens)
     const usdPegged = ['USDC', 'axlUSDC', 'USDT', 'USDT0', 'USDGLO', 'USDS', 'AUSD'];
     if (usdPegged.includes(symbol)) return 1;
-    // sUSDS, sDAI and sfrxUSD are yield-bearing — fall through to DeFiLlama/CMC pricing
+    // sUSDS, sDAI and sfrxUSD are yield-bearing — fall through to DeFiLlama pricing
 
     // EUR-pegged tokens
     const eurPegged = ['EURC', 'EUROP', 'axlEUROC', 'EURA', 'stEUR'];
@@ -371,7 +371,7 @@ export class V2PositionsService {
       return await this.exchangeRatesService.convert(1, 'EUR', 'USD');
     }
 
-    // Crypto assets: CoinMarketCap or DeFiLlama. If we can't price a reserve-held
+    // Crypto assets: DeFiLlama (CoinMarketCap fallback when configured). If we can't price a reserve-held
     // asset reliably, fail closed instead of silently valuing it at $0.
     const assetConfig = this.findAssetConfig(symbol);
     if (!assetConfig) {
@@ -388,11 +388,7 @@ export class V2PositionsService {
       return price;
     }
 
-    const price = await this.cmcPriceFetcher.getPrice(assetConfig.rateSymbol ?? symbol);
-    if (price == null) {
-      throw new Error(`Missing CMC price for ${symbol}`);
-    }
-    return price;
+    return await this.assetPriceService.getUsdPrice(assetConfig.rateSymbol ?? symbol);
   }
 
   // tokenAmountToUsd removed — replaced by getTokenPrice() + batch enrichment

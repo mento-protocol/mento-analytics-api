@@ -15,30 +15,30 @@ const PRICE_ID = 'ethereum:0xcf62f905562626cfcdd2261162a51fd02fc9c5b6';
 const PRICE = 1.2223;
 
 function prices() {
-  const cmc = { getPrice: vi.fn().mockRejectedValue(new Error('sfrxUSD must use DeFiLlama')) };
+  const assetPrices = { getUsdPrice: vi.fn().mockRejectedValue(new Error('sfrxUSD must use its own DeFiLlama ID')) };
   const llama = {
     getPrice: vi.fn(async (id: string) => {
       if (id !== PRICE_ID) throw new Error(`No price for ${id}`);
       return PRICE;
     }),
   };
-  return { cmc, llama };
+  return { assetPrices, llama };
 }
 
 describe('sfrxUSD share valuation', () => {
   it.each([Chain.CELO, Chain.ETHEREUM])('v1 prices %s shares using the Ethereum price ID', async (chain) => {
-    const { cmc, llama } = prices();
-    const service = new ReserveValueService(cmc as any, llama as any);
+    const { assetPrices, llama } = prices();
+    const service = new ReserveValueService(assetPrices as any, llama as any, {} as any);
     const config = ASSETS_CONFIGS[chain].sfrxUSD!;
     expect(await service.calculateUsdValue(config, '2000000000000000000', chain)).toBeCloseTo(2 * PRICE);
     expect(await service.calculateUsdValue(config, '0', chain)).toBe(0);
     expect(llama.getPrice).toHaveBeenCalledWith(PRICE_ID);
-    expect(cmc.getPrice).not.toHaveBeenCalled();
+    expect(assetPrices.getUsdPrice).not.toHaveBeenCalled();
   });
 
   it('keeps the chain/address price ID default for assets without an override', async () => {
     const llama = { getPrice: vi.fn().mockResolvedValue(1.1) };
-    const service = new ReserveValueService({} as any, llama as any);
+    const service = new ReserveValueService({} as any, llama as any, {} as any);
     const config = ASSETS_CONFIGS[Chain.ETHEREUM].sUSDS!;
     expect(await service.calculateUsdValue(config, '1000000000000000000', Chain.ETHEREUM)).toBe(1.1);
     expect(llama.getPrice).toHaveBeenCalledWith(`ethereum:${config.address}`);
@@ -47,7 +47,7 @@ describe('sfrxUSD share valuation', () => {
   it.each([0n, 2n * 10n ** 18n])(
     'v1 reads raw share balances (%s) without applying the vault rate twice',
     async (raw) => {
-      const { cmc, llama } = prices();
+      const { assetPrices, llama } = prices();
       const readContract = vi.fn(async ({ address, functionName }: { address: string; functionName: string }) => {
         if (functionName === 'balanceOf') return raw;
         // Underlying frxUSD differs from the number of shares and must not be used for valuation.
@@ -57,7 +57,7 @@ describe('sfrxUSD share valuation', () => {
         throw new Error('Celo OFT does not implement vault methods');
       });
       const client = { executeRateLimited: async (_chain: Chain, fn: any) => fn({ readContract }) };
-      const service = new ReserveBalanceService(new ReserveValueService(cmc as any, llama as any), [
+      const service = new ReserveBalanceService(new ReserveValueService(assetPrices as any, llama as any, {} as any), [
         new CeloBalanceFetcher(client as any, {} as any, {} as any),
         new EthereumBalanceFetcher(client as any),
       ]);
@@ -75,7 +75,7 @@ describe('sfrxUSD share valuation', () => {
   );
 
   it.each([0n, 2n * 10n ** 18n])('v2 reads every reserve wallet and values shares (%s) once', async (raw) => {
-    const { cmc, llama } = prices();
+    const { assetPrices, llama } = prices();
     const calls: { chain: Chain; token: string; holder: string; method: string }[] = [];
     const primitive = {
       getBalance: vi.fn().mockResolvedValue(null),
@@ -119,7 +119,7 @@ describe('sfrxUSD share valuation', () => {
       emptyReader as any,
       { getPositions: async () => [] } as any,
       {} as any,
-      cmc as any,
+      assetPrices as any,
       llama as any,
       primitive as any,
     );
@@ -159,6 +159,6 @@ describe('sfrxUSD share valuation', () => {
     }
     expect(response.reserve_held_supply.total_usd).toBe(0);
     expect(response.meta?.warnings ?? []).toEqual([]);
-    expect(cmc.getPrice).not.toHaveBeenCalled();
+    expect(assetPrices.getUsdPrice).not.toHaveBeenCalled();
   });
 });
