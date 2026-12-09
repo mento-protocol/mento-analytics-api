@@ -65,4 +65,44 @@ describe('CoinMarketCapPriceFetcherService', () => {
     await expect(service.getPricesByIds([1])).rejects.toThrow('CoinMarketCap API error');
     expect(fetchMock).toHaveBeenCalledOnce();
   });
+
+  it('does not re-request IDs CoinMarketCap omitted for five minutes', async () => {
+    vi.useFakeTimers();
+    try {
+      fetchMock.mockResolvedValueOnce(cmcResponse({ 1: 46000 })).mockResolvedValueOnce(cmcResponse({ 5567: 0.049 }));
+      const service = new CoinMarketCapPriceFetcherService(config({ COINMARKETCAP_API_KEY: 'test-key' }));
+
+      expect(await service.getPricesByIds([1, 5567])).toEqual(new Map([[1, 46000]]));
+      expect(await service.getPricesByIds([1, 5567])).toEqual(new Map([[1, 46000]]));
+      expect(fetchMock).toHaveBeenCalledOnce();
+
+      vi.advanceTimersByTime(5 * 60 * 1000 + 1);
+      expect(await service.getPricesByIds([1, 5567])).toEqual(
+        new Map([
+          [1, 46000],
+          [5567, 0.049],
+        ]),
+      );
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(fetchMock.mock.calls[1][0]).toContain('id=5567&');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('returns only fresh cached prices from getCachedPricesByIds without a request', async () => {
+    vi.useFakeTimers();
+    try {
+      fetchMock.mockResolvedValueOnce(cmcResponse({ 1: 46000 }));
+      const service = new CoinMarketCapPriceFetcherService(config({ COINMARKETCAP_API_KEY: 'test-key' }));
+      await service.getPricesByIds([1]);
+
+      expect(service.getCachedPricesByIds([1, 1027])).toEqual(new Map([[1, 46000]]));
+      vi.advanceTimersByTime(60 * 60 * 1000 + 1);
+      expect(service.getCachedPricesByIds([1])).toEqual(new Map());
+      expect(fetchMock).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

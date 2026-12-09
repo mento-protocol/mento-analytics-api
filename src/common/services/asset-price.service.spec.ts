@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PRICE_SOURCES } from '@common/config/price-sources.config';
 import { AssetPriceService } from './asset-price.service';
+import { CoinMarketCapPriceFetcherService } from './coinmarketcap-price-fetcher.service';
 import { DefiLlamaPriceFetcherService } from './defillama-price-fetcher.service';
 
 // Run each DeFiLlama request once instead of waiting through withRetry's backoff.
@@ -20,6 +21,7 @@ function llamaWith(prices: Record<string, number>) {
 function cmcWith(prices: Record<number, number>, configured = true) {
   return {
     isConfigured: vi.fn(() => configured),
+    getCachedPricesByIds: vi.fn(() => new Map<number, number>()),
     getPricesByIds: vi.fn(async (ids: number[]) => {
       const result = new Map<number, number>();
       for (const id of ids) if (prices[id] !== undefined) result.set(id, prices[id]);
@@ -155,6 +157,75 @@ describe('AssetPriceService', () => {
 
       // Backoff: no new request, the cached price is still served, uncached symbols still fail.
       await expect(service.getUsdPrice('BTC')).rejects.toThrow('CoinMarketCap fallback is disabled');
+      expect(await service.getUsdPrice('ETH')).toBe(1400);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('with the real CoinMarketCap fetcher', () => {
+    let fetchMock: ReturnType<typeof vi.fn>;
+
+    function cmcResponse(prices: Record<number, number>) {
+      return {
+        json: async () => ({
+          status: { error_code: 0, error_message: null },
+          data: Object.fromEntries(
+            Object.entries(prices).map(([id, price]) => [
+              id,
+              { id: Number(id), symbol: 'X', quote: { USD: { price } } },
+            ]),
+          ),
+        }),
+      };
+    }
+
+    function llamaDown() {
+      return {
+        getPrices: vi.fn().mockRejectedValue(new Error('DeFiLlama down')),
+        getCachedPrices: vi.fn(() => new Map()),
+      };
+    }
+
+    function cmcFetcher() {
+      return new CoinMarketCapPriceFetcherService({
+        get: (key: string) => (key === 'COINMARKETCAP_API_KEY' ? 'test-key' : undefined),
+      } as any);
+    }
+
+    beforeEach(() => {
+      fetchMock = vi.fn();
+      vi.stubGlobal('fetch', fetchMock);
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    });
+
+    it('keeps serving cached CoinMarketCap prices after a batch omitted an ID and a later request fails', async () => {
+      fetchMock
+        .mockResolvedValueOnce(cmcResponse({ 1: 46000, 1027: 1400 }))
+        .mockRejectedValue(new Error('network down'));
+      const service = new AssetPriceService(llamaDown() as any, cmcFetcher());
+
+      expect(await service.getUsdPrice('BTC')).toBe(46000); // batch prices BTC and ETH, omits CELO
+      expect(await service.getUsdPrice('ETH')).toBe(1400);
+      await expect(service.getUsdPrice('CELO')).rejects.toThrow('No price for CELO');
+
+      expect(fetchMock).toHaveBeenCalledOnce();
+    });
+
+    it('serves a cached price even when the refresh of omitted IDs fails after the miss window', async () => {
+      vi.useFakeTimers();
+      fetchMock
+        .mockResolvedValueOnce(cmcResponse({ 1: 46000, 1027: 1400 }))
+        .mockRejectedValue(new Error('network down'));
+      const service = new AssetPriceService(llamaDown() as any, cmcFetcher());
+
+      expect(await service.getUsdPrice('BTC')).toBe(46000);
+      vi.advanceTimersByTime(5 * 60 * 1000 + 1);
+
+      await expect(service.getUsdPrice('CELO')).rejects.toThrow('network down');
       expect(await service.getUsdPrice('ETH')).toBe(1400);
       expect(fetchMock).toHaveBeenCalledTimes(2);
     });

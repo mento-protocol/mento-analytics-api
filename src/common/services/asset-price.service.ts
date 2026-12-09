@@ -50,6 +50,13 @@ export class AssetPriceService {
       );
     }
 
+    // Serve a cached CMC price before refreshing other IDs, so a failed batch for unrelated IDs
+    // cannot hide a price we already have.
+    const cachedCmcPrice = this.coinMarketCapPriceFetcher
+      .getCachedPricesByIds([source.coinMarketCapId])
+      .get(source.coinMarketCapId);
+    if (cachedCmcPrice !== undefined) return cachedCmcPrice;
+
     // Batch every symbol DeFiLlama could not price into one CMC request, so concurrent callers
     // share a single call (and a single credit) instead of one per symbol.
     const missingCmcIds = ALL_SOURCES.filter(([, s]) => !llamaPrices.has(s.defiLlamaId.toLowerCase())).map(

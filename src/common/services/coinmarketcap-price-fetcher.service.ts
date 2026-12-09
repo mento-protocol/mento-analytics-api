@@ -40,7 +40,10 @@ export class CoinMarketCapPriceFetcherService {
   private readonly baseUrl: string;
 
   private readonly priceCache: Map<number, { price: number; timestamp: number }> = new Map();
+  /** When a successful response last omitted each ID, so it is not re-requested on every lookup. */
+  private readonly missCache: Map<number, number> = new Map();
   private readonly CACHE_DURATION = 60 * 60 * 1000; // 1 hour
+  private readonly MISS_CACHE_DURATION = 5 * 60 * 1000; // 5 minutes, so a transient omission recovers soon
   private readonly pendingRequests: Map<string, Promise<Map<number, number>>> = new Map();
 
   // Stay well under the Basic tier's 50 requests per minute.
@@ -70,7 +73,8 @@ export class CoinMarketCapPriceFetcherService {
 
   /**
    * Get USD prices for CoinMarketCap IDs. Cached IDs are served from memory; the rest are
-   * fetched in one request. IDs without a price are absent from the result.
+   * fetched in one request. IDs without a price are absent from the result and are not
+   * requested again for a few minutes.
    */
   async getPricesByIds(ids: number[]): Promise<Map<number, number>> {
     if (!this.apiKey) {
@@ -78,17 +82,10 @@ export class CoinMarketCapPriceFetcherService {
     }
 
     const uniqueIds = [...new Set(ids)];
-    const result = new Map<number, number>();
-    const missing: number[] = [];
-
-    for (const id of uniqueIds) {
-      const cached = this.priceCache.get(id);
-      if (cached && Date.now() - cached.timestamp < this.CACHE_DURATION) {
-        result.set(id, cached.price);
-      } else {
-        missing.push(id);
-      }
-    }
+    const result = this.getCachedPricesByIds(uniqueIds);
+    const missing = uniqueIds.filter(
+      (id) => !result.has(id) && !this.isFresh(this.missCache.get(id), this.MISS_CACHE_DURATION),
+    );
 
     if (missing.length > 0) {
       const fetched = await this.fetchDeduplicated(missing.sort((a, b) => a - b));
@@ -99,6 +96,20 @@ export class CoinMarketCapPriceFetcherService {
     }
 
     return result;
+  }
+
+  /** Fresh cached USD prices for the given CoinMarketCap IDs, without any request. */
+  getCachedPricesByIds(ids: number[]): Map<number, number> {
+    const result = new Map<number, number>();
+    for (const id of ids) {
+      const cached = this.priceCache.get(id);
+      if (cached && this.isFresh(cached.timestamp)) result.set(id, cached.price);
+    }
+    return result;
+  }
+
+  private isFresh(timestamp: number | undefined, duration = this.CACHE_DURATION): boolean {
+    return timestamp !== undefined && Date.now() - timestamp < duration;
   }
 
   private async fetchDeduplicated(ids: number[]): Promise<Map<number, number>> {
@@ -178,6 +189,10 @@ export class CoinMarketCapPriceFetcherService {
       if (typeof price !== 'number' || !Number.isFinite(price) || price <= 0) continue;
       prices.set(id, price);
       this.priceCache.set(id, { price, timestamp: now });
+    }
+    for (const id of ids) {
+      if (prices.has(id)) this.missCache.delete(id);
+      else this.missCache.set(id, now);
     }
 
     return prices;
