@@ -1,4 +1,3 @@
-import { Chain } from '@types';
 import { createCacheKey } from '../config/cache.config';
 
 /**
@@ -23,9 +22,6 @@ export const CACHE_KEYS = {
   RESERVE_STATS: createCacheKey(RAW_KEYS.RESERVE_STATS),
   STABLECOINS: createCacheKey(RAW_KEYS.STABLECOINS),
   HEALTH: createCacheKey(RAW_KEYS.HEALTH),
-
-  // Chain-specific cache keys
-  RESERVE_HOLDINGS_FOR_CHAIN: (chain: Chain) => createCacheKey(`${RAW_KEYS.RESERVE_HOLDINGS}-${chain}`),
 };
 
 /**
