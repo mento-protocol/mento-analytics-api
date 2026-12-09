@@ -27,7 +27,10 @@ export class DefiLlamaPriceFetcherService {
   private readonly baseUrl = 'https://coins.llama.fi';
 
   private readonly priceCache: Map<string, { price: number; timestamp: number }> = new Map();
+  /** When a successful response last omitted each ID, so it is not re-requested on every lookup. */
+  private readonly missCache: Map<string, number> = new Map();
   private readonly CACHE_DURATION = 60 * 60 * 1000; // 1 hour
+  private readonly MISS_CACHE_DURATION = 5 * 60 * 1000; // 5 minutes, so a transient omission recovers soon
   private readonly pendingRequests: Map<string, Promise<Map<string, number>>> = new Map();
 
   /**
@@ -46,22 +49,16 @@ export class DefiLlamaPriceFetcherService {
 
   /**
    * Get USD prices for several DeFiLlama price IDs. Cached IDs are served from memory; the rest
-   * are fetched in a single request. IDs DeFiLlama does not know are absent from the result.
+   * are fetched in a single request. IDs DeFiLlama does not price are absent from the result and
+   * are not requested again for a few minutes.
    * @returns Map of lowercased price ID to USD price.
    */
   async getPrices(defiLlamaIds: string[]): Promise<Map<string, number>> {
     const ids = [...new Set(defiLlamaIds.map((id) => id.toLowerCase()))];
-    const result = new Map<string, number>();
-    const missing: string[] = [];
-
-    for (const id of ids) {
-      const cached = this.priceCache.get(id);
-      if (cached && Date.now() - cached.timestamp < this.CACHE_DURATION) {
-        result.set(id, cached.price);
-      } else {
-        missing.push(id);
-      }
-    }
+    const result = this.getCachedPrices(ids);
+    const missing = ids.filter(
+      (id) => !result.has(id) && !this.isFresh(this.missCache.get(id), this.MISS_CACHE_DURATION),
+    );
 
     if (missing.length > 0) {
       const fetched = await this.fetchDeduplicated(missing.sort());
@@ -72,6 +69,20 @@ export class DefiLlamaPriceFetcherService {
     }
 
     return result;
+  }
+
+  /** Fresh cached USD prices for the given IDs, without any request. */
+  getCachedPrices(defiLlamaIds: string[]): Map<string, number> {
+    const result = new Map<string, number>();
+    for (const id of defiLlamaIds.map((i) => i.toLowerCase())) {
+      const cached = this.priceCache.get(id);
+      if (cached && this.isFresh(cached.timestamp)) result.set(id, cached.price);
+    }
+    return result;
+  }
+
+  private isFresh(timestamp: number | undefined, duration = this.CACHE_DURATION): boolean {
+    return timestamp !== undefined && Date.now() - timestamp < duration;
   }
 
   private async fetchDeduplicated(ids: string[]): Promise<Map<string, number>> {
@@ -124,6 +135,10 @@ export class DefiLlamaPriceFetcherService {
       prices.set(normalizedId, price);
       this.priceCache.set(normalizedId, { price, timestamp: now });
       this.logger.debug(`Fetched price for ${normalizedId}: $${price}`);
+    }
+    for (const id of ids) {
+      if (prices.has(id)) this.missCache.delete(id);
+      else this.missCache.set(id, now);
     }
 
     return prices;

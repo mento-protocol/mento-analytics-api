@@ -66,10 +66,11 @@ export class AssetPriceService {
   }
 
   private async getDefiLlamaPrices(): Promise<Map<string, number>> {
-    // A failed request already spent its retries (minutes of backoff). Skip DeFiLlama for a while so
-    // callers that price symbols one by one reach the fallback without repeating that wait.
+    // A failed request already spent its retries (minutes of backoff). Skip new DeFiLlama requests for
+    // a while so callers that price symbols one by one reach the fallback without repeating that wait.
+    // Prices still cached from earlier requests stay usable throughout.
     if (this.defiLlamaFailedAt !== null && Date.now() - this.defiLlamaFailedAt < DEFILLAMA_FAILURE_BACKOFF_MS) {
-      return new Map();
+      return this.defiLlamaPriceFetcher.getCachedPrices(ALL_DEFILLAMA_IDS);
     }
     try {
       const prices = await this.defiLlamaPriceFetcher.getPrices(ALL_DEFILLAMA_IDS);
@@ -78,7 +79,7 @@ export class AssetPriceService {
     } catch (error) {
       this.defiLlamaFailedAt = Date.now();
       this.logger.warn(`DeFiLlama price request failed: ${error instanceof Error ? error.message : String(error)}`);
-      return new Map();
+      return this.defiLlamaPriceFetcher.getCachedPrices(ALL_DEFILLAMA_IDS);
     }
   }
 }
