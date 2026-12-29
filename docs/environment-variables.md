@@ -96,7 +96,7 @@ gcloud secrets add-iam-policy-binding cache-admin-api-key-prod \
   --role="roles/secretmanager.secretAccessor"
 ```
 
-Instances read the key at startup. After adding a new secret version, redeploy to use it.
+Instances read the key at startup. After adding a new secret version, redeploy: until then, instances started before and after the change accept different keys.
 
 Preview deployments do not set this key, so cache clearing is disabled there.
 

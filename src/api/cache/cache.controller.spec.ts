@@ -23,7 +23,7 @@ describe('CacheController', () => {
       controllers: [CacheController],
       providers: [
         { provide: CacheService, useValue: cacheService },
-        { provide: ConfigService, useValue: new ConfigService({ CACHE_ADMIN_API_KEY: configuredKey }) },
+        { provide: ConfigService, useValue: { get: (name: string) => ({ CACHE_ADMIN_API_KEY: configuredKey })[name] } },
       ],
     }).compile();
     app = moduleRef.createNestApplication({ logger: false });
