@@ -2,6 +2,7 @@ import { NestFactory } from '@nestjs/core';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { Logger } from 'nestjs-pino';
+import { API_KEY_HEADER, CACHE_ADMIN_SECURITY_SCHEME } from '@common/constants/auth.constants';
 import { AppModule } from './app.module';
 import './instrument';
 
@@ -69,6 +70,7 @@ async function bootstrap() {
     .addTag('stablecoins')
     .addTag('reserve')
     .addTag('health')
+    .addApiKey({ type: 'apiKey', in: 'header', name: API_KEY_HEADER }, CACHE_ADMIN_SECURITY_SCHEME)
     .build();
 
   const document = SwaggerModule.createDocument(app, config);

@@ -363,6 +363,7 @@ main() {
 	echo "Important notes:"
 	echo "- Preview secrets are shared by ALL preview deployments"
 	echo "- Production secrets are used only for production deployments"
+	echo "- Production also needs cache-admin-api-key-prod, which this script does not create (see docs/environment-variables.md)"
 	echo "- Placeholder values allow deployments to succeed (APIs will return errors)"
 	echo "- Use test/sandbox API keys for real functionality testing"
 	echo "- RPC URLs should include your API keys for better rate limits"
