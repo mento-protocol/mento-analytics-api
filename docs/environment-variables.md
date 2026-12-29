@@ -24,6 +24,7 @@ Default values are defined in `.env.example`
 
 - `EXCHANGE_RATES_API_KEY`: Exchange rates API authentication
 - `COINMARKETCAP_API_KEY` (optional): CoinMarketCap API key. Prices come from DeFiLlama (free, no key); when this key is set, CoinMarketCap is used as a fallback for assets DeFiLlama cannot price (one batched request, fits the free Basic tier). Without it the service starts normally and the fallback is disabled.
+- `CACHE_ADMIN_API_KEY` (optional): Key for the cache-clearing endpoints. Without it the service starts normally and those endpoints refuse every request. See [Cache Admin Key](#cache-admin-key).
 
 ### RPC URLs (Sensitive, stored in Secret Manager)
 
@@ -47,6 +48,7 @@ coinmarketcap-api-key-prod
 exchange-rates-api-key-prod
 celo-rpc-url-prod
 eth-rpc-url-prod
+cache-admin-api-key-prod
 
 # Preview secrets (shared by all preview deployments)
 coinmarketcap-api-key-preview
@@ -79,6 +81,24 @@ echo -n 'NEW_KEY' | gcloud secrets versions add secret-name --data-file=-
 ### Production
 
 Production secrets should be set up by your infrastructure team with appropriate access controls.
+
+#### Cache Admin Key
+
+`cloudbuild.yaml` references the secret `cache-admin-api-key-prod`. A production deployment fails if the secret has no version or the Cloud Run service account cannot read it, so create it before the first deployment that references it:
+
+```bash
+openssl rand -hex 32 | tr -d '\n' | gcloud secrets create cache-admin-api-key-prod \
+  --project=mento-prod --replication-policy=automatic --data-file=-
+
+gcloud secrets add-iam-policy-binding cache-admin-api-key-prod \
+  --project=mento-prod \
+  --member="serviceAccount:SA_EMAIL" \
+  --role="roles/secretmanager.secretAccessor"
+```
+
+Instances read the key at startup. After adding a new secret version, redeploy to use it.
+
+Preview deployments do not set this key, so cache clearing is disabled there.
 
 ### Preview Deployments
 
